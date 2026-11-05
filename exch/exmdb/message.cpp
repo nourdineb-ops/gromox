@@ -686,6 +686,15 @@ BOOL exmdb_server::delete_messages(const char *dir, cpid_t cpid,
 		sqlite3_reset(pstmt1);
 		if (!b_hard && !is_assoc)
 			timeindex_delete(*pdb, parent_fid, tmp_val);
+		/* Deleting a message cancels its pending deferred send. */
+		if (exmdb_server::is_private()) {
+			char dq[96];
+			snprintf(dq, std::size(dq), "DELETE FROM deferred_sends "
+				"WHERE message_id=%llu", LLU{tmp_val});
+			if (pdb->exec(dq) != SQLITE_OK)
+				return FALSE;
+			deferred_sched_cancel(dir, tmp_val);
+		}
 
 		mlog(LV_INFO, "exmdb-audit: %s-deleted message %s:f%llu:m%llu (actor:%s)",
 			b_hard ? "hard" : "soft", dir, LLU{src_val}, LLU{tmp_val},
@@ -1468,8 +1477,8 @@ ec_error_t exmdb_execute_deferred_send(const char *dir, uint64_t mid_val) try
 	}
 	if (!present)
 		return ecNotFound;        /* deleted after scheduling */
-	if (parent_fid != PRIVATE_FID_OUTBOX)
-		return ecSuccess;         /* moved out of the Outbox = cancelled */
+	if (parent_fid != PRIVATE_FID_OUTBOX && parent_fid != PRIVATE_FID_DRAFT)
+		return ecSuccess;         /* moved elsewhere (e.g. deleted) = cancelled */
 
 	unsigned int uid = 0;
 	std::string actor;
