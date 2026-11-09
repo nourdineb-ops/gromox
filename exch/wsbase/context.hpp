@@ -163,6 +163,7 @@ class GX_EXPORT context {
 	Structures::tSubscriptionId subscribe(const Structures::tPushSubscriptionRequest &) const;
 	Structures::tSubscriptionId subscribe(const Structures::tStreamingSubscriptionRequest&) const;
 	bool unsubscribe(const Structures::tSubscriptionId&) const;
+	bool recoverSubscription(const Structures::tSubscriptionId &) const;
 	void updated(const std::string&, const Structures::sFolderSpec&) const;
 	void updated(const std::string&, const Structures::sMessageEntryId&, Structures::sShape&) const;
 	void updated(const std::string &, uint64_t, Structures::sShape &) const;

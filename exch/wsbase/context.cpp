@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <mutex>
 #include <sstream>
 #include <fmt/format.h>
 #include <libHX/ctype_helper.h>
@@ -8402,8 +8403,14 @@ tSubscriptionId context::subscribe(const std::vector<sFolderId> &folderIds,
     uint16_t eventMask, bool all, time_duration timeout) const
 {
 	tSubscriptionId subscriptionId(timeout);
+	tSubscriptionId::Recovery recov;
+	recov.uhash = tSubscriptionId::Recovery::hash(m_auth_info.username);
+	recov.mask = eventMask;
+	recov.all = all;
+	bool recoverable = true;
 	auto mgr = m_be.make_submgr(subscriptionId, m_auth_info.username);
 	if (folderIds.empty()) {
+		subscriptionId.recov = std::move(recov);
 		mgr->mailboxInfo = getMailboxInfo(m_auth_info.maildir, false);
 		m_be.subscribe(m_auth_info.maildir, eventMask, true,
 			eid_t(1, PRIVATE_FID_IPMSUBTREE), *mgr);
@@ -8415,8 +8422,12 @@ tSubscriptionId context::subscribe(const std::vector<sFolderId> &folderIds,
 		sFolderSpec folderspec = std::visit([&](const auto& fid){return resolveFolder(fid);}, f);
 		if (!folderspec.target)
 			folderspec.target = m_auth_info.username;
+		if (folderspec.location == folderspec.PUBLIC)
+			recoverable = false;
 		if (target.empty()) {
 			target = *folderspec.target;
+			if (target != m_auth_info.username)
+				recoverable = false; /* foreign mailbox: not recoverable */
 			maildir = get_maildir(*folderspec.target);
 			mgr->mailboxInfo = getMailboxInfo(maildir, folderspec.location == folderspec.PUBLIC);
 		} else if (target != *folderspec.target) {
@@ -8425,11 +8436,58 @@ tSubscriptionId context::subscribe(const std::vector<sFolderId> &folderIds,
 		if (!(permissions(maildir, folderspec.folderId) & frightsReadAny))
 			continue; // TODO: proper error handling
 		mgr->folders.emplace(eid_t(folderspec.folderId).gcv());
+		recov.fids.push_back(folderspec.folderId);
 	}
 	/* Filtered in backend::event */
 	if (!mgr->folders.empty())
 		m_be.subscribe(maildir, eventMask, true, 0, *mgr);
+	if (recoverable)
+		subscriptionId.recov = std::move(recov);
 	return subscriptionId;
+}
+
+/**
+ * @brief      Re-create a streaming subscription that the server forgot
+ *
+ * The subscription ID carries everything needed to build the subscription
+ * again, so clients keep streaming across a server restart without having to
+ * subscribe anew. The data is not trusted: this repeats the checks of
+ * subscribe() (authenticated user, own mailbox, folder permissions).
+ *
+ * @param      id    Subscription ID as sent by the client
+ *
+ * @return     true if the subscription exists afterwards
+ */
+bool context::recoverSubscription(const tSubscriptionId &id) const try
+{
+	static std::mutex recoverLock;
+	if (!id.recov.has_value() ||
+	    id.recov->uhash != tSubscriptionId::Recovery::hash(m_auth_info.username))
+		return false;
+	std::lock_guard lock(recoverLock);
+	if (m_be.get_submgr(id.tsub_rawkey, id.timeout) != nullptr)
+		return true;
+	const auto &r = *id.recov;
+	/* Recovery is limited to the caller's own mailbox */
+	std::string maildir = m_auth_info.maildir;
+	auto mgr = m_be.make_submgr(id, m_auth_info.username);
+	mgr->mailboxInfo = getMailboxInfo(maildir, false);
+	if (r.fids.empty()) {
+		m_be.subscribe(maildir, r.mask, true,
+			eid_t(1, PRIVATE_FID_IPMSUBTREE), *mgr);
+		return true;
+	}
+	for (uint64_t fid : r.fids) {
+		if (!(permissions(maildir, fid) & frightsReadAny))
+			continue;
+		mgr->folders.emplace(eid_t(fid).gcv());
+	}
+	/* Filtered in backend::event, like subscribe() */
+	if (!mgr->folders.empty())
+		m_be.subscribe(maildir, r.mask, true, 0, *mgr);
+	return true;
+} catch (...) {
+	return false;
 }
 
 /**
