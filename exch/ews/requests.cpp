@@ -1540,6 +1540,10 @@ void process(mGetUserPhotoRequest &&request, XMLElement *response, EWSContext &c
 	try {
 		std::string dir = ctx.get_maildir(request.Email);
 		orgphoto = load_user_photo(ctx, dir);
+	} catch (const EWSError &err) {
+		/* Clients ask for photos of external senders, too */
+		if (err.type != "ErrorCannotFindUser")
+			mlog(LV_WARN, "[ews#%d] Failed to load organizational user photo: %s", ctx.context_id(), err.what());
 	} catch (const std::exception &err) {
 		mlog(LV_WARN, "[ews#%d] Failed to load organizational user photo: %s", ctx.context_id(), err.what());
 	}
