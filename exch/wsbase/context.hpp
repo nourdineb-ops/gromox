@@ -138,6 +138,7 @@ class GX_EXPORT context {
 	void send(const std::string &dir, uint64_t log_msg_id, const MESSAGE_CONTENT &) const;
 	bool assertSendable(const MESSAGE_CONTENT &) const;
 	void submitDeferred(const std::string &dir, const Structures::sMessageEntryId &, const MESSAGE_CONTENT &, bool keep) const;
+	bool defersSend(const std::string &dir, bool priv, const MESSAGE_CONTENT &) const;
 	std::vector<TAGGED_PROPVAL> submitIdentity(const std::string &dir, const TPROPVAL_ARRAY &, std::vector<proptag_t> &) const;
 	void stampSubmitIdentity(const std::string &dir, MESSAGE_CONTENT &) const;
 	static const char *submitMessageId(const TPROPVAL_ARRAY &);

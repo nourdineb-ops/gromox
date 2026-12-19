@@ -2425,6 +2425,12 @@ static void process_upditem_2(mUpdateItemRequest &request, const EWSContext &ctx
 	for (auto tag : drop)
 		content->proplist.erase(tag);
 	ctx.validate_sendas_perms(*content);
+	/* A later send is left to the store, see SendItem */
+	if (ctx.defersSend(dir, mid.isPrivate(), *content)) {
+		ctx.submitDeferred(dir, mid, *sendcontent,
+			*request.MessageDisposition == Enum::SendAndSaveCopy);
+		return;
+	}
 	ctx.send(dir, mid.messageId().gcv(), *content);
 
 	const TPROPVAL_ARRAY proplist = {static_cast<uint16_t>(sprops.size()), sprops.data()};

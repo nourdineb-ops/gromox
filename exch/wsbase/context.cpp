@@ -5004,6 +5004,22 @@ uint64_t context::moveCopyItem(const std::string &dir,
 	    meid.messageId(), newParent, newId, copy ? false : TRUE,
 	    &success) || !success)
 		throw mb_error::MoveCopyFailed(E3183);
+	if (copy) {
+		/* A copy never inherits a pending submission (the client reopens it as a draft) */
+		void *pv = nullptr;
+		if (exmdb.get_message_property(dir.c_str(), nullptr, CP_ACP,
+		    newId, PR_MESSAGE_FLAGS, &pv) && pv != nullptr &&
+		    (*static_cast<uint32_t *>(pv) & MSGFLAG_SUBMITTED)) {
+			uint32_t flags = (*static_cast<uint32_t *>(pv) & ~MSGFLAG_SUBMITTED) | MSGFLAG_UNSENT;
+			const TAGGED_PROPVAL fprop = {PR_MESSAGE_FLAGS, &flags};
+			const TPROPVAL_ARRAY fprops = {1, deconst(&fprop)};
+			PROBLEM_ARRAY fproblems;
+			if (!exmdb.set_message_properties(dir.c_str(), nullptr, CP_ACP,
+			    newId, &fprops, &fproblems))
+				mlog(LV_WARN, "[%s] could not clear the submit flag of the copy of %s:m%llu",
+					m_be.tag, dir.c_str(), LLU{meid.messageId().gcv()});
+		}
+	}
 	return newId;
 }
 
@@ -5653,19 +5669,54 @@ void context::submitDeferred(const std::string &dir,
 	    dir.c_str(), CP_ACP, meid.messageId(), drop))
 		throw mb_error::ItemSave(E3632);
 
+	/*
+	 * Like Exchange, a draft stays in Drafts under its ItemId, so that the
+	 * client can still address it to cancel the send (the store sends from
+	 * Drafts and the Outbox, see exmdb_execute_deferred_send).
+	 */
 	uint64_t mid = meid.messageId();
 	uint64_t outbox = eid_t(1, PRIVATE_FID_OUTBOX);
-	if (meid.folderId() != outbox)
+	uint64_t drafts = eid_t(1, PRIVATE_FID_DRAFT);
+	if (meid.folderId() != outbox && meid.folderId() != drafts)
 		mid = moveCopyItem(dir, meid, outbox, false);
 	BOOL marked = false;
 	if (!m_be.exmdb.try_mark_submit(dir.c_str(), mid, &marked))
 		throw mb_error::ItemSave(E3633);
 	if (!marked)
 		throw mb_error::ItemSave(E3631);
+	/* Like Exchange, a pending message still reads as a draft */
+	uint32_t pending = (flags != nullptr ? *flags : 0) | MSGFLAG_SUBMITTED | MSGFLAG_UNSENT;
+	const TAGGED_PROPVAL fprop = {PR_MESSAGE_FLAGS, &pending};
+	const TPROPVAL_ARRAY fprops = {1, deconst(&fprop)};
+	if (!m_be.exmdb.set_message_properties(dir.c_str(), nullptr, CP_ACP,
+	    mid, &fprops, &problems))
+		throw mb_error::ItemSave(E3633);
 	mlog(LV_INFO, "%s-audit: %s scheduled message \"%s\" for a later send in mailbox %s",
 		m_be.tag, znul(m_actor),
 		txt2cstr(content.proplist.get<const char>(PR_SUBJECT)).c_str(),
 		znul(m_auth_info.username));
+}
+
+/**
+ * Check whether a message is left to the store for a later send
+ *
+ * @dir:      Home directory of the store
+ * @priv:     Whether the message is in a private store
+ * @content:  Message with the completed submit identity
+ *
+ * The store sends in the name of its owner. Any other sender is served
+ * at once, since the store would refuse the message when it is due.
+ */
+bool context::defersSend(const std::string &dir, bool priv,
+    const MESSAGE_CONTENT &content) const
+{
+	if (!m_defer_send || !priv ||
+	    props_to_defer_interval(content.proplist) == 0 ||
+	    !actsAsOwner(dir))
+		return false;
+	auto repr = content.proplist.get<const char>(PR_SENT_REPRESENTING_SMTP_ADDRESS);
+	return repr != nullptr &&
+	       strcasecmp(repr, storeOwner(dir).c_str()) == 0;
 }
 
 /**

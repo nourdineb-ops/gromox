@@ -170,6 +170,8 @@ context_opts request_opts(const SOAP::Envelope &req, detail::ContextKey id)
 	opts.recurrence_frame = make_recurrence_frame(req, get_request(id)->f_user_agent);
 	opts.culture = context_to_culture(req);
 	opts.tz_context = context_to_timezone(req);
+	/* Outlook schedules mail with PR_DEFERRED_SEND_TIME; the store sends it */
+	opts.defer_send = true;
 	return opts;
 }
 

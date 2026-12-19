@@ -1074,6 +1074,29 @@ mCreateItemResponse execute(mCreateItemRequest &&request, const context &ctx)
 		if (!content->proplist.has(PR_IMPORTANCE) &&
 		    content->proplist.set(PR_IMPORTANCE, &normal) == ecServerOOM)
 			throw mb_error::NotEnoughMemory(E3358);
+		/*
+		 * A message with a later send time goes to the Outbox and is
+		 * left to the store, which sends it when it is due.
+		 */
+		if (isMessageLike && !isResponse && send_message) {
+			/* Decide on the sender the mail would go out with */
+			message_content_ptr probe(content->dup());
+			if (probe == nullptr)
+				throw mb_error::NotEnoughMemory(E3358);
+			ctx.stampSubmitIdentity(dir, *probe);
+			if (ctx.defersSend(dir, targetFolder->location == sFolderSpec::PRIVATE, *probe)) {
+				auto outbox = ctx.resolveFolder(tDistinguishedFolderId(Enum::outbox));
+				auto created = ctx.create(dir, outbox, *content);
+				auto id = std::visit([](const auto &i) { return i.ItemId; }, created);
+				if (!id)
+					throw mb_error::ItemSave(E3633);
+				ctx.submitDeferred(dir, sMessageEntryId(id->Id.data(), id->Id.size()),
+					*content, request.MessageDisposition == Enum::SendAndSaveCopy);
+				msg.success();
+				data.ResponseMessages.emplace_back(std::move(msg));
+				continue;
+			}
+		}
 		/* Send first so that a failed send leaves no copy behind */
 		if (isMessageLike && !isResponse && send_message)
 			ctx.send(dir, 0, *content);
@@ -3153,13 +3176,7 @@ mGetItemResponse execute(mGetItemRequest &&request, const context &ctx)
 static bool defer_send(const context &ctx, const std::string &dir,
     const sFolderSpec &folder, const MESSAGE_CONTENT &content)
 {
-	if (!ctx.defer_send() || folder.location != sFolderSpec::PRIVATE ||
-	    props_to_defer_interval(content.proplist) == 0 ||
-	    !ctx.actsAsOwner(dir))
-		return false;
-	auto repr = content.proplist.get<const char>(PR_SENT_REPRESENTING_SMTP_ADDRESS);
-	return repr != nullptr &&
-	       strcasecmp(repr, ctx.storeOwner(dir).c_str()) == 0;
+	return ctx.defersSend(dir, folder.location == sFolderSpec::PRIVATE, content);
 }
 
 /**
